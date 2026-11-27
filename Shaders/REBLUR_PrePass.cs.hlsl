@@ -72,6 +72,7 @@ NRD_EXPORT void NRD_CS_MAIN( NRD_CS_MAIN_ARGS )
                   dot( N, normal1 ) >= 0.5 && CompareMaterials( materialID, m1, checkerMinMaterial ) );
     wc.x = ( viewZ0 > gDenoisingRange || pixelPos.x < 1 ) ? 0.0 : wc.x;
     wc.y = ( viewZ1 > gDenoisingRange || pixelPos.x >= gRectSizeMinusOne.x ) ? 0.0 : wc.y;
+    bool diffuseContinuous = all(wc > 0.0) && min(dot(N,normal0),dot(N,normal1)) >= 0.9;
     if( !any( wc ) && ( ( gDiffCheckerboard != 2 && checkerboard != gDiffCheckerboard ) || ( gSpecCheckerboard != 2 && checkerboard != gSpecCheckerboard ) ) )
     {
         checkerboardPos0 = int2( pixelPos.x, max( int( pixelPos.y ) - 1, 0 ) );

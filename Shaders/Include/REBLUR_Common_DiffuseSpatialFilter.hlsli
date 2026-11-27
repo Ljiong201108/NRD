@@ -22,7 +22,28 @@ license agreement from NVIDIA CORPORATION is strictly prohibited.
 
 {
 #if (REBLUR_SPATIAL_MODE == REBLUR_PRE_BLUR)
-    if (gDiffPrepassBlurRadius != 0.0) {
+    bool diffuseWideSupport = gDiffPrepassBlurRadius != 0.0;
+#if NRD_SUPPORTS_CHECKERBOARD == 1 && NRD_MODE == RADIANCE
+    if (diffuseWideSupport && gDiffCheckerboard != 2) {
+        // Do not derive the missing parity's radius from a synthetic black,
+        // zero-distance center. Use the already validated C25 checker estimate.
+        if (sum == 0.0 && any(wc > 0.0)) {
+            REBLUR_TYPE a = Denanify(wc.x, gIn_Diff[checkerboardPos0]);
+            REBLUR_TYPE b = Denanify(wc.y, gIn_Diff[checkerboardPos1]);
+            diff = a * wc.x + b * wc.y;
+            sum = 1.0;
+        }
+        diffuseWideSupport = diffuseContinuous;
+        [unroll] for (int dy = -1; dy <= 1; dy += 2) {
+            int2 py = clamp(int2(pixelPos) + int2(0,dy),int2(0,0),int2(gRectSizeMinusOne));
+            float zy = UnpackViewZ(gIn_ViewZ[WithRectOrigin(py)]);
+            float3 xy = Geometry::ReconstructViewPosition(float2(py+.5)*gRectSizeInv,gFrustum,zy,gOrthoMode);
+            diffuseWideSupport = diffuseWideSupport && zy < gDenoisingRange &&
+                abs(dot(xy-Xv,Nv)) <= max(0.01,0.003*min(viewZ,zy));
+        }
+    }
+#endif
+    if (diffuseWideSupport) {
         float diffNonLinearAccumSpeed = REBLUR_PRE_BLUR_NON_LINEAR_ACCUM_SPEED;
 #endif
 
@@ -114,8 +135,18 @@ license agreement from NVIDIA CORPORATION is strictly prohibited.
 #endif
 
         // Sampling
-        [unroll] for (uint n = 0; n < POISSON_SAMPLE_NUM; n++) {
+        [unroll] for (uint n = 0; n <
+#if REBLUR_SPATIAL_MODE == REBLUR_PRE_BLUR && NRD_MODE == RADIANCE
+            6
+#else
+            POISSON_SAMPLE_NUM
+#endif
+            ; n++) {
+#if REBLUR_SPATIAL_MODE == REBLUR_PRE_BLUR && NRD_MODE == RADIANCE
+            float3 offset = g_Special6[n];
+#else
             float3 offset = POISSON_SAMPLES(n);
+#endif
 
             // Sample coordinates
 #if (REBLUR_SPATIAL_MODE == REBLUR_PRE_BLUR || REBLUR_USE_SCREEN_SPACE_SAMPLING_FOR_DIFFUSE == 1)
@@ -168,6 +199,21 @@ license agreement from NVIDIA CORPORATION is strictly prohibited.
             w *= ComputeWeight(angle, normalWeightParam, 0.0);
             w = zs < gDenoisingRange && dot(N, Ns.xyz) >= 0.5 ? w : 0.0; // |NoX| can be ~0 if "zs" is out of range
 
+#if REBLUR_SPATIAL_MODE == REBLUR_PRE_BLUR && NRD_MODE == RADIANCE && NRD_SUPPORTS_CHECKERBOARD == 1
+            if (gDiffCheckerboard != 2) {
+                // A coplanar endpoint alone can see past a reveal. Test both
+                // tangent planes and an intervening observed depth.
+                float3 delta = Xvs-Xv;
+                float3 nsView = Geometry::RotateVectorInverse(gViewToWorld,Ns.xyz);
+                float tol = max(0.01,0.003*min(zs,viewZ));
+                int2 mid = (int2(pixelPos)+pos)/2;
+                float zm = UnpackViewZ(gIn_ViewZ[WithRectOrigin(mid)]);
+                float3 xm = Geometry::ReconstructViewPosition(float2(mid+.5)*gRectSizeInv,gFrustum,zm,gOrthoMode);
+                bool connected = dot(N,Ns.xyz)>=0.90 && max(abs(dot(delta,nsView)),abs(dot(delta,Nv)))<=tol &&
+                    zm<gDenoisingRange && abs(dot(xm-Xv,Nv))<=max(0.01,0.003*min(zm,viewZ));
+                w = connected ? w : 0.0;
+            }
+#endif
             REBLUR_TYPE s = gIn_Diff[int2(checkerboardX, pos.y)];
             s = Denanify(w, s);
 
